@@ -3739,7 +3739,10 @@ impl<'db> LoweringContext<'db> {
                 let local = self.builder.temp(RuntimeTy::Type);
                 self.builder.assign(
                     Place::local(local),
-                    Rvalue::LoadType(TyTemplate::from(ty.clone())),
+                    Rvalue::LoadType {
+                        template: TyTemplate::from(ty.clone()),
+                        scoped_ty: None,
+                    },
                 );
                 operands.push(Operand::Copy(Place::local(local)));
             }
@@ -3943,8 +3946,13 @@ impl<'db> LoweringContext<'db> {
                 .map(|ty| {
                     let template = self.ty_to_template(ty, &generic_params);
                     let temp = self.builder.temp(RuntimeTy::type_type());
-                    self.builder
-                        .assign(Place::local(temp), Rvalue::LoadType(template));
+                    self.builder.assign(
+                        Place::local(temp),
+                        Rvalue::LoadType {
+                            template,
+                            scoped_ty: None,
+                        },
+                    );
                     Operand::Copy(Place::local(temp))
                 })
                 .collect()
@@ -4803,8 +4811,13 @@ impl<'db> LoweringContext<'db> {
         for ty in &plan.type_args {
             let ty = self.ty_to_template(ty, &self.enclosing_generic_params());
             let local = self.builder.temp(RuntimeTy::unknown());
-            self.builder
-                .assign(Place::local(local), Rvalue::LoadType(ty));
+            self.builder.assign(
+                Place::local(local),
+                Rvalue::LoadType {
+                    template: ty,
+                    scoped_ty: None,
+                },
+            );
             args.push(Operand::copy_local(local));
         }
         for arg in &plan.arguments {
@@ -8887,9 +8900,15 @@ impl<'db> LoweringContext<'db> {
 
         // Check if callee is `reflect.Type.of<T>()` — a value-producing intrinsic.
         // Unlike void intrinsics (log.*), this emits an assignment
-        // of `Rvalue::LoadType(template)` to `dest` rather than a StatementKind::Intrinsic.
+        // of `Rvalue::LoadType` to `dest` rather than a StatementKind::Intrinsic.
         if let Some(template) = self.check_type_of_intrinsic(callee, expr_id) {
-            self.builder.assign(dest, Rvalue::LoadType(template));
+            self.builder.assign(
+                dest,
+                Rvalue::LoadType {
+                    template,
+                    scoped_ty: None,
+                },
+            );
             self.builder.goto(target);
             self.builder.set_current_block(target);
             return Ok(());
@@ -9023,8 +9042,13 @@ impl<'db> LoweringContext<'db> {
                 .map(|ty_arg| {
                     let template = self.ty_to_template(ty_arg, &generic_params);
                     let temp = self.builder.temp(RuntimeTy::type_type());
-                    self.builder
-                        .assign(Place::local(temp), Rvalue::LoadType(template));
+                    self.builder.assign(
+                        Place::local(temp),
+                        Rvalue::LoadType {
+                            template,
+                            scoped_ty: None,
+                        },
+                    );
                     Operand::Copy(Place::local(temp))
                 })
                 .collect()
@@ -9761,13 +9785,7 @@ impl<'db> LoweringContext<'db> {
 
         let generic_params = self.enclosing_generic_params();
         tys.iter()
-            .map(|ty| {
-                let template = self.ty_to_template(ty, &generic_params);
-                let temp = self.builder.temp(RuntimeTy::type_type());
-                self.builder
-                    .assign(Place::local(temp), Rvalue::LoadType(template));
-                Operand::Copy(Place::local(temp))
-            })
+            .map(|ty| self.load_type_value(ty, &generic_params))
             .collect()
     }
 
@@ -9907,9 +9925,26 @@ impl<'db> LoweringContext<'db> {
     /// A `reflect.Type` value for `ty`, realized in the enclosing frame.
     fn load_type_value(&mut self, ty: &Tir2Ty, generic_params: &[ParamTy]) -> Operand<'db> {
         let template = self.ty_to_template(ty, generic_params);
+        let scoped_ty = (!template.is_fully_concrete()
+            && generic_params.iter().any(ParamTy::is_scoped))
+        .then(|| {
+            let layout = RuntimeGenericLayout::new(generic_params);
+            let frame: Vec<_> = layout
+                .params()
+                .iter()
+                .cloned()
+                .map(RuntimeTy::TypeVar)
+                .collect();
+            Box::new(template.substitute_symbolic(&frame))
+        });
         let temp = self.builder.temp(RuntimeTy::type_type());
-        self.builder
-            .assign(Place::local(temp), Rvalue::LoadType(template));
+        self.builder.assign(
+            Place::local(temp),
+            Rvalue::LoadType {
+                template,
+                scoped_ty,
+            },
+        );
         Operand::Copy(Place::local(temp))
     }
 
@@ -9989,11 +10024,7 @@ impl<'db> LoweringContext<'db> {
             let generic_params = self.enclosing_generic_params();
             let mut operands = Vec::with_capacity(plan.slots.len().min(limit));
             for slot in plan.slots.iter().take(limit) {
-                let template = self.ty_to_template(&slot.emission_ty, &generic_params);
-                let temp = self.builder.temp(RuntimeTy::type_type());
-                self.builder
-                    .assign(Place::local(temp), Rvalue::LoadType(template));
-                operands.push(Operand::Copy(Place::local(temp)));
+                operands.push(self.load_type_value(&slot.emission_ty, &generic_params));
             }
             return operands;
         }
@@ -11326,8 +11357,13 @@ impl<'db> LoweringContext<'db> {
                 if kind.native_type_arg_count() != 0 {
                     let ty = self.ty_to_template(&self_ty, &self.enclosing_generic_params());
                     let local = self.builder.temp(RuntimeTy::Type);
-                    self.builder
-                        .assign(Place::local(local), Rvalue::LoadType(ty));
+                    self.builder.assign(
+                        Place::local(local),
+                        Rvalue::LoadType {
+                            template: ty,
+                            scoped_ty: None,
+                        },
+                    );
                     args.push(Operand::Copy(Place::local(local)));
                 }
                 args.extend(value_ops);

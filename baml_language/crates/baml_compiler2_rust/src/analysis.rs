@@ -270,7 +270,7 @@ fn type_locals(
             else {
                 continue;
             };
-            let Rvalue::LoadType(template) = value else {
+            let Rvalue::LoadType { template, .. } = value else {
                 written.insert(local.0);
                 continue;
             };

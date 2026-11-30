@@ -404,14 +404,10 @@ fn callee_of<'a, 'db: 'a>(
         Operand::Constant(Constant::Function(DeclRef::Source(function))) => {
             let type_arguments = args[..*ntypeargs]
                 .iter()
-                .map(|argument| type_argument(body, arity, argument))
+                .map(|argument| type_argument(body, arity, argument, generics))
                 .collect();
             let passed = &args[*ntypeargs..];
-            let scope = Scope {
-                package,
-                generics,
-                opt,
-            };
+            let scope = Scope { package, opt };
             named_callee(db, &scope, *function, type_arguments, || {
                 passes_a_closure_to_inline(body, arity, site, lambdas, passed)
             })?
@@ -423,13 +419,9 @@ fn callee_of<'a, 'db: 'a>(
             let type_arguments = type_args
                 .iter()
                 .cloned()
-                .map(|argument| Some(TyTemplate::from(argument)))
+                .map(|argument| Some(TypeArgument::concrete(argument)))
                 .collect();
-            let scope = Scope {
-                package,
-                generics,
-                opt,
-            };
+            let scope = Scope { package, opt };
             named_callee(db, &scope, *function, type_arguments, || {
                 passes_a_closure_to_inline(body, arity, site, lambdas, args)
             })?
@@ -437,11 +429,7 @@ fn callee_of<'a, 'db: 'a>(
         Operand::Copy(Place::Local(value)) | Operand::Move(Place::Local(value))
             if *ntypeargs == 0 =>
         {
-            let scope = Scope {
-                package,
-                generics,
-                opt,
-            };
+            let scope = Scope { package, opt };
             match callable_of(body, arity, site, *value)? {
                 Callable::Closure(closure) => closure_callee(&lambdas[closure.lambda], closure)?,
                 Callable::Function(function, type_arguments) => {
@@ -471,22 +459,32 @@ fn callee_of<'a, 'db: 'a>(
 }
 
 /// The body a call is written in, as choosing its callee reads it.
-struct Scope<'a> {
-    /// The package being compiled.
+struct Scope {
     package: baml_base::SourceRoot,
-    /// The type each slot of the body's frame holds, as its local types
-    /// spell it.
-    generics: &'a [RuntimeTy],
     opt: OptLevel,
+}
+
+struct TypeArgument {
+    template: TyTemplate,
+    ty: RuntimeTy,
+}
+
+impl TypeArgument {
+    fn concrete(ty: crate::RealizedTy) -> Self {
+        Self {
+            template: TyTemplate::from(ty.clone()),
+            ty: ty.into(),
+        }
+    }
 }
 
 /// The callee of a call that names `function`: the function itself, or its
 /// loop form when it has one and the call passes a closure to inline.
 fn named_callee<'db>(
     db: &'db dyn crate::Db,
-    scope: &Scope<'_>,
+    scope: &Scope,
     function: FunctionLoc<'db>,
-    type_arguments: Vec<Option<TyTemplate>>,
+    type_arguments: Vec<Option<TypeArgument>>,
     passes_a_closure: impl FnOnce() -> bool,
 ) -> Option<Callee<'db, 'db>> {
     match loop_form(db, function) {
@@ -550,15 +548,11 @@ fn passes_a_closure_to_inline<'db>(
 /// caller's frame, where the call names one.
 fn declared_callee<'db>(
     db: &'db dyn crate::Db,
-    scope: &Scope<'_>,
+    scope: &Scope,
     function: FunctionLoc<'db>,
-    type_arguments: Vec<Option<TyTemplate>>,
+    type_arguments: Vec<Option<TypeArgument>>,
 ) -> Option<Callee<'db, 'db>> {
-    let Scope {
-        package,
-        generics,
-        opt,
-    } = *scope;
+    let Scope { package, opt } = *scope;
     // A package's code must not depend on the bodies of another package:
     // its cached output is keyed by its own sources and its dependencies'
     // interfaces. The standard library is part of the compiler build, which
@@ -587,13 +581,17 @@ fn declared_callee<'db>(
         type_params: Some(frame_params(db, function)),
         type_args: type_arguments
             .iter()
-            .map(|argument| Some(argument.as_ref()?.substitute_symbolic(generics)))
+            .map(|argument| argument.as_ref().map(|argument| argument.ty.clone()))
             .collect(),
         // A copied statement runs in the caller's frame, where a template
         // may only name a type that reads nothing from the callee's.
         frame: type_arguments
             .into_iter()
-            .map(|argument| argument.filter(TyTemplate::is_fully_concrete))
+            .map(|argument| {
+                argument
+                    .map(|argument| argument.template)
+                    .filter(TyTemplate::is_fully_concrete)
+            })
             .collect(),
         reads_frame_types: cost.reads_frame_types,
         cells: Vec::new(),
@@ -649,7 +647,7 @@ fn closure_callee<'a, 'db>(
 enum Callable<'db> {
     Closure(KnownClosure),
     /// A declared function, with the type arguments the value carries.
-    Function(FunctionLoc<'db>, Vec<Option<TyTemplate>>),
+    Function(FunctionLoc<'db>, Vec<Option<TypeArgument>>),
     /// A method bound to a receiver.
     BoundMethod(FunctionLoc<'db>, Operand<'db>),
 }
@@ -748,7 +746,7 @@ fn callable_of<'db>(
                 let frame = type_args
                     .iter()
                     .cloned()
-                    .map(|argument| Some(TyTemplate::from(argument)))
+                    .map(|argument| Some(TypeArgument::concrete(argument)))
                     .collect();
                 return Some(Callable::Function(*function, frame));
             }
@@ -846,7 +844,8 @@ fn type_argument(
     body: &MirFunctionBody<'_>,
     arity: usize,
     argument: &Operand<'_>,
-) -> Option<TyTemplate> {
+    generics: &[RuntimeTy],
+) -> Option<TypeArgument> {
     let (Operand::Copy(Place::Local(local)) | Operand::Move(Place::Local(local))) = argument else {
         return None;
     };
@@ -860,8 +859,23 @@ fn type_argument(
         .find_map(|statement| match &statement.kind {
             StatementKind::Assign {
                 destination: Place::Local(defined),
-                value: Rvalue::LoadType(template),
-            } if defined == local => Some(template.clone()),
+                value:
+                    Rvalue::LoadType {
+                        template,
+                        scoped_ty,
+                    },
+            } if defined == local => {
+                // A copied load can have its template concretized by a prior
+                // inline. In that case, the template is authoritative.
+                let ty = match scoped_ty {
+                    Some(ty) if !template.is_fully_concrete() => ty.as_ref().clone(),
+                    _ => template.substitute_symbolic(generics),
+                };
+                Some(TypeArgument {
+                    template: template.clone(),
+                    ty,
+                })
+            }
             _ => None,
         })
 }

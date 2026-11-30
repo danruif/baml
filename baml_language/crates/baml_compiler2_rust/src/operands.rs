@@ -57,7 +57,7 @@ fn walk_rvalue_operands<'a, 'db>(value: &'a Rvalue<'db>, f: &mut impl FnMut(&'a 
         | Rvalue::Discriminant(_)
         | Rvalue::TypeTag(_)
         | Rvalue::Len(_)
-        | Rvalue::LoadType(_)
+        | Rvalue::LoadType { .. }
         | Rvalue::MakeGenericFunction { .. }
         | Rvalue::CurrentPackage => {}
     }

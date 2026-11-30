@@ -167,7 +167,7 @@ impl<'db> Generator<'_, 'db> {
         let code = match statement {
             StatementKind::Assign { destination, value } => {
                 // Type locals have no runtime binding; reads construct their values.
-                if let (Place::Local(local), Rvalue::LoadType(_)) = (destination, value)
+                if let (Place::Local(local), Rvalue::LoadType { .. }) = (destination, value)
                     && self.analysis.is_type_local(local.0)
                 {
                     return Ok(());

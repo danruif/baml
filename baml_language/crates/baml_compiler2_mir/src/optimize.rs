@@ -477,7 +477,7 @@ fn collect_place_bound_locals(body: &MirFunctionBody<'_>) -> HashSet<Local> {
             crate::Rvalue::MakeGenericFunctionFromValue { value, .. } => {
                 scan_operand(value, set);
             }
-            crate::Rvalue::LoadType(_)
+            crate::Rvalue::LoadType { .. }
             | crate::Rvalue::TraceHookSettings { .. }
             | crate::Rvalue::CurrentPackage
             | crate::Rvalue::MakeGenericFunction { .. } => {
@@ -771,7 +771,7 @@ fn count_in_rvalue(rv: &crate::Rvalue, uses: &mut [usize]) {
         crate::Rvalue::MakeGenericFunctionFromValue { value, .. } => {
             count_in_operand(value, uses);
         }
-        crate::Rvalue::LoadType(_)
+        crate::Rvalue::LoadType { .. }
         | crate::Rvalue::TraceHookSettings { .. }
         | crate::Rvalue::CurrentPackage
         | crate::Rvalue::MakeGenericFunction { .. } => {
@@ -1185,7 +1185,7 @@ fn apply_subst_to_rvalue<'db>(rv: &mut crate::Rvalue<'db>, subst: &HashMap<Local
         crate::Rvalue::MakeGenericFunctionFromValue { value, .. } => {
             apply_subst_to_operand(value, subst);
         }
-        crate::Rvalue::LoadType(_)
+        crate::Rvalue::LoadType { .. }
         | crate::Rvalue::TraceHookSettings { .. }
         | crate::Rvalue::CurrentPackage
         | crate::Rvalue::MakeGenericFunction { .. } => {
@@ -1512,7 +1512,7 @@ fn remap_rvalue(rv: &mut crate::Rvalue, map: &[Option<Local>]) {
         crate::Rvalue::MakeGenericFunctionFromValue { value, .. } => {
             remap_operand(value, map);
         }
-        crate::Rvalue::LoadType(_)
+        crate::Rvalue::LoadType { .. }
         | crate::Rvalue::TraceHookSettings { .. }
         | crate::Rvalue::CurrentPackage
         | crate::Rvalue::MakeGenericFunction { .. } => {
@@ -1686,7 +1686,7 @@ pub(crate) fn for_each_place_in_statement(
                 | crate::Rvalue::TypeTag(place)
                 | crate::Rvalue::Len(place) => f(place),
                 crate::Rvalue::Uint8Array(_)
-                | crate::Rvalue::LoadType(_)
+                | crate::Rvalue::LoadType { .. }
                 | crate::Rvalue::TraceHookSettings { .. }
                 | crate::Rvalue::CurrentPackage
                 | crate::Rvalue::MakeGenericFunction { .. } => {}
@@ -1943,7 +1943,7 @@ fn verify_mir(
                         crate::Rvalue::MakeGenericFunctionFromValue { value, .. } => {
                             check_operand(value, &blk);
                         }
-                        crate::Rvalue::LoadType(_)
+                        crate::Rvalue::LoadType { .. }
                         | crate::Rvalue::TraceHookSettings { .. }
                         | crate::Rvalue::CurrentPackage
                         | crate::Rvalue::MakeGenericFunction { .. } => {

@@ -302,7 +302,7 @@ impl<'db> Generator<'_, 'db> {
                     ),
                 )?
             }
-            Rvalue::LoadType(template) => return self.type_value(template),
+            Rvalue::LoadType { template, .. } => return self.type_value(template),
             Rvalue::CurrentPackage => {
                 let Some(ordinal) = self.package else {
                     return unsupported("current package of a function the program does not place");
